@@ -281,6 +281,8 @@ async def stream_crowd_predictions(video_path: str, ml_models: dict, horizon_sec
 
             yield f"data: {json.dumps(result)}\n\n"
 
+        yield f"data: {json.dumps({'status': 'completed'})}\n\n"
+
     finally:
         cap_ref[0].release()
         # Return the borrowed YOLO model to the pool so the next stream can use it.

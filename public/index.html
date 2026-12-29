@@ -1303,7 +1303,7 @@
 
     <!-- PREDICTIONS PAGE -->
     <div class="page" id="page-predictions">
-      <div class="section-title">Prediction Engine — 2–10 Min Forecast</div>
+      <div class="section-title">Prediction Engine — Short-Term Risk Forecast</div>
       <div style="display:grid;grid-template-columns:1fr 340px;gap:16px">
         <div class="panel">
           <div class="panel-header">
@@ -1607,6 +1607,14 @@
             <div class="panel-body" id="alerts-full-list"></div>
           </div>
         </div>
+        <div class="panel">
+          <div class="panel-header">
+            <div class="panel-title">
+              <div class="panel-title-dot" style="background:var(--yellow)"></div>Alert History
+            </div>
+          </div>
+          <div class="panel-body" id="alert-history" style="max-height:460px;overflow-y:auto"></div>
+        </div>
       </div>
     </div>
 
@@ -1872,6 +1880,7 @@
         applyRiskStylingToZone(zone, data.predicted_risk_level);
         updateZoneTile(data, col);
         refreshPredictionView();
+        trackAlert(zone, data);
       };
 
       es.onerror = function () {
@@ -1929,6 +1938,24 @@
       if (pageName === 'simulation') startDigitalTwinGrid();
     }
 
+    // People count over the last 60 readings; each dot is coloured by predicted risk
+    function trendChart(history) {
+      const h = history.slice(-60);
+      if (h.length < 2) return '';
+      const max = Math.max(...h.map(p => p.current_count), 1);
+      const pts = h.map((p, i) => ({
+        x: 4 + i * 592 / (h.length - 1),
+        y: 44 - p.current_count / max * 38,
+        col: getRiskColor(p.predicted_risk_level)
+      }));
+      return `
+        <div style="margin-top:8px;font-size:0.7rem;color:var(--text-dim)">People trend, peak ${Math.round(max)}. Dot colour shows risk.</div>
+        <svg viewBox="0 0 600 48" style="width:100%;height:auto">
+          <polyline fill="none" stroke="#5a7d99" stroke-width="1.5" points="${pts.map(p => `${p.x},${p.y}`).join(' ')}"/>
+          ${pts.map(p => `<circle cx="${p.x}" cy="${p.y}" r="3" fill="${p.col}"/>`).join('')}
+        </svg>`;
+    }
+
     // ── PREDICTIONS TAB ───────────────────────────────────────────────────────────
     function loadPredictions() {
       const counts = { Safe: 0, Moderate: 0, High: 0, Critical: 0 };
@@ -1937,19 +1964,36 @@
 
       STATIC_ZONES.forEach(zone => {
         const d = latestZoneData[zone];
-        const risk = normalizeRisk(d ? d.predicted_risk_level : 'Safe');
-        const score = d ? Math.round(d.confidence_score * 100) : 0;
-        const count = d ? Math.round(d.current_count) : 0;
+        if (!d) {
+          rows.innerHTML += `
+      <div style="padding:12px 0;border-bottom:1px solid var(--border)">
+        <span style="font-weight:600;color:var(--text-bright)">${zone}</span>
+        <span style="margin-left:12px;color:var(--text-dim)">No data. Start a video stream for this zone.</span>
+      </div>`;
+          return;
+        }
+        const risk = normalizeRisk(d.predicted_risk_level);
         counts[risk] = (counts[risk] || 0) + 1;
         const col = getRiskColor(risk);
+        const level = ['Safe', 'Moderate', 'High', 'Critical'].indexOf(risk) + 1;
         rows.innerHTML += `
-      <div style="display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--border)">
-        <div style="width:100px;font-weight:600;color:var(--text-bright)">${zone}</div>
-        <div style="flex:1;background:var(--surface2);border-radius:4px;height:10px;overflow:hidden">
-          <div style="width:${score}%;height:100%;background:${col};transition:width 0.4s"></div>
+      <div style="padding:12px 0;border-bottom:1px solid var(--border)">
+        <div style="display:flex;align-items:center;gap:12px">
+          <div style="width:100px;font-weight:600;color:var(--text-bright)">${zone}</div>
+          <div style="flex:1;background:var(--surface2);border-radius:4px;height:10px;overflow:hidden">
+            <div style="width:${level * 25}%;height:100%;background:${col}"></div>
+          </div>
+          <div style="width:80px;font-size:0.75rem;color:${col}">${risk.toUpperCase()}</div>
         </div>
-        <div style="width:80px;font-family:var(--font-mono);font-size:0.75rem;color:${col}">${risk.toUpperCase()}</div>
-        <div style="width:60px;text-align:right;font-family:var(--font-mono);font-size:0.75rem;color:var(--text-dim)">${count} ppl</div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:6px;font-size:0.75rem;color:var(--text-dim)">
+          <span>${Math.round(d.current_count)} people</span>
+          <span>Density ${d.density.toFixed(2)}</span>
+          <span>Speed ${d.avg_speed.toFixed(2)} m/s</span>
+          <span>Stagnation ${Math.round(d.stagnation * 100)}%</span>
+          <span>Confidence ${Math.round(d.confidence_score * 100)}%</span>
+          <span>Forecast ${d.forecast_horizon}s ahead</span>
+        </div>
+        ${trendChart(zoneHistory[zone] || [])}
       </div>`;
       });
 
@@ -1976,7 +2020,7 @@
       // Draw donut chart
       const canvas = document.getElementById('risk-donut');
       const ctx = canvas.getContext('2d');
-      const total = STATIC_ZONES.length;
+      const total = Object.values(counts).reduce((a, b) => a + b, 0);
       const slices = [
         { val: counts.Safe || 0, col: '#00ff88' },
         { val: counts.Moderate || 0, col: '#ffcc00' },
@@ -2009,39 +2053,69 @@
     }
 
     // ── ALERTS TAB ────────────────────────────────────────────────────────────────
-    function loadAlerts() {
-      const riskColors = { Safe: '#00ff88', Moderate: '#ffcc00', High: '#ff7700', Critical: '#ff2244' };
-      const actions = {
-        High: 'Monitor closely — consider redirecting crowd flow',
-        Critical: 'Immediate action required — deploy staff and open exits',
-        Moderate: 'Keep watch — prepare contingency staff',
-      };
-      const list = document.getElementById('alerts-full-list');
-      list.innerHTML = '';
-      let hasAlerts = false;
+    let activeAlerts = {};   // { zone: { risk, since, acknowledged } }
+    let alertLog = [];       // newest first
 
-      STATIC_ZONES.forEach(zone => {
-        const d = latestZoneData[zone];
-        if (!d) return;
-        const risk = d.predicted_risk_level;
-        if (risk === 'Safe') return;
-        hasAlerts = true;
-        const col = riskColors[risk];
-        const time = new Date().toLocaleTimeString();
-        list.innerHTML += `
-      <div style="padding:14px;margin-bottom:8px;background:rgba(255,255,255,0.03);border:1px solid ${col}44;border-left:3px solid ${col};border-radius:6px">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-          <span style="font-weight:700;color:${col};font-size:1rem">${zone}</span>
-          <span style="font-family:var(--font-mono);font-size:0.65rem;color:var(--text-dim)">${time}</span>
-        </div>
-        <div style="font-size:0.85rem;margin-bottom:6px">${risk} risk — ${Math.round(d.current_count)} people, speed ${d.avg_speed.toFixed(2)} m/s, stagnation ${Math.round(d.stagnation * 100)}%</div>
-        <div style="font-family:var(--font-mono);font-size:0.7rem;color:${col}">⚡ ${actions[risk] || ''}</div>
-      </div>`;
+    // Called for every prediction; records only changes in risk level
+    function trackAlert(zone, data) {
+      const risk = normalizeRisk(data.predicted_risk_level);
+      const previous = activeAlerts[zone] ? activeAlerts[zone].risk : 'Safe';
+      if (risk !== previous) {
+        if (risk === 'Safe') delete activeAlerts[zone];
+        else activeAlerts[zone] = { risk, since: new Date(), acknowledged: false };
+        alertLog.unshift({ zone, from: previous, to: risk, at: new Date() });
+        alertLog = alertLog.slice(0, 50);
+      }
+      if (document.getElementById('page-alerts').classList.contains('active')) loadAlerts();
+    }
+
+    function acknowledgeAlert(zone) {
+      if (activeAlerts[zone]) activeAlerts[zone].acknowledged = true;
+      loadAlerts();
+    }
+
+    function loadAlerts() {
+      const actions = {
+        Critical: 'Immediate action required: deploy staff and open exits',
+        High: 'Monitor closely and consider redirecting crowd flow',
+        Moderate: 'Keep watch and prepare contingency staff',
+      };
+      const order = ['Critical', 'High', 'Moderate'];
+      // Unacknowledged first, then most severe
+      const zones = Object.keys(activeAlerts).sort((x, y) => {
+        const a = activeAlerts[x], b = activeAlerts[y];
+        return (a.acknowledged - b.acknowledged) || (order.indexOf(a.risk) - order.indexOf(b.risk));
       });
 
-      if (!hasAlerts) {
-        list.innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-dim);font-family:var(--font-mono)">✅ No active alerts — all zones within safe parameters</div>';
+      const list = document.getElementById('alerts-full-list');
+      list.innerHTML = zones.map(zone => {
+        const alert = activeAlerts[zone], d = latestZoneData[zone], col = getRiskColor(alert.risk);
+        return `
+      <div style="padding:14px;margin-bottom:8px;border:1px solid ${col}44;border-left:3px solid ${col};border-radius:6px;opacity:${alert.acknowledged ? 0.55 : 1}">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span style="font-weight:700;color:${col};font-size:1rem">${zone}: ${alert.risk}</span>
+          <span style="font-size:0.7rem;color:var(--text-dim)">since ${alert.since.toLocaleTimeString()}</span>
+        </div>
+        <div style="font-size:0.85rem;margin-bottom:6px">${Math.round(d.current_count)} people, speed ${d.avg_speed.toFixed(2)} m/s, stagnation ${Math.round(d.stagnation * 100)}%</div>
+        <div style="font-size:0.75rem;color:${col};margin-bottom:8px">${actions[alert.risk]}</div>
+        ${alert.acknowledged
+            ? '<span style="font-size:0.75rem;color:var(--text-dim)">Acknowledged</span>'
+            : `<button class="refresh-btn" onclick="acknowledgeAlert('${zone}')">Acknowledge</button>`}
+      </div>`;
+      }).join('');
+
+      if (!zones.length) {
+        const message = Object.keys(latestZoneData).length
+          ? 'No active alerts. All zones with data are safe.'
+          : 'No data yet. Start a video stream to receive alerts.';
+        list.innerHTML = `<div style="text-align:center;padding:40px;color:var(--text-dim)">${message}</div>`;
       }
+
+      document.getElementById('alert-history').innerHTML = alertLog.map(e => `
+        <div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:0.8rem">
+          <span style="color:var(--text-dim)">${e.at.toLocaleTimeString()}</span>
+          ${e.zone}: ${e.from} to <span style="color:${getRiskColor(e.to)}">${e.to}</span>
+        </div>`).join('') || '<div style="color:var(--text-dim)">No risk changes yet.</div>';
     }
 
     // ── POST-EVENT TAB ────────────────────────────────────────────────────────────
@@ -2999,6 +3073,14 @@
       document.getElementById('vt-start-btn').style.display = 'inline-flex';
       document.getElementById('vt-start-btn').disabled = !document.getElementById('vt-video-input').files[0];
     }
+
+
+    // Show that a Refresh click registered
+    document.querySelectorAll('#page-predictions .refresh-btn, #page-alerts .panel-header .refresh-btn')
+      .forEach(btn => btn.addEventListener('click', () => {
+        btn.textContent = 'Updated ' + new Date().toLocaleTimeString();
+        setTimeout(() => btn.textContent = '↻ REFRESH', 1500);
+      }));
 
   </script>
 </body>

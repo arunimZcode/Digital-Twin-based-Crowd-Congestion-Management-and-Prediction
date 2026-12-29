@@ -23,18 +23,27 @@ A real-time dashboard that monitors crowd density across venue zones, predicts c
 
 ---
 
-## Quick Start (60 seconds)
+## Quick Start
 
-1. **Open terminal** in this folder
-2. **Run:**
-   ```bash
+The video prediction pipeline uses both the Node.js dashboard and the Python
+analytics API. Start them in separate terminals.
+
+1. **Set up and start the analytics API** (Python 3.12 required):
+   ```powershell
+   py -3.12 -m venv .venv
+   .\.venv\Scripts\python.exe -m pip install "fastapi>=0.115.0" "uvicorn[standard]>=0.30.0" "opencv-python>=4.10.0" "ultralytics>=8.4.47" "tensorflow==2.16.1" "keras==3.14.0" "scikit-learn==1.8.0" "scipy>=1.12.0" "numpy>=1.26.0,<2.0.0" "pandas>=2.2.0" "matplotlib>=3.10.0" "seaborn>=0.13.2" setuptools
+   .\.venv\Scripts\python.exe -m uvicorn services.api.main:app --host 127.0.0.1 --port 8000
+   ```
+2. **Start the dashboard** in another terminal:
+   ```powershell
    npm install
    npm start
    ```
-3. **Open browser** → http://localhost:3000
-4. **Watch the dashboard** update every 5 seconds
+3. Open http://localhost:3001. Select videos by zone, then click **Start All Predictions**.
 
-That's it! You're monitoring a simulated 8-zone venue with real-time crowd data.
+Keep both services running while analyzing videos. The analytics API loads the
+prediction models at startup; wait for its “successfully cached in RAM” message
+before starting a video pipeline.
 
 ---
 
